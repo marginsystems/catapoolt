@@ -11,67 +11,62 @@ import { CatShadow } from "./cat-shadow";
 import { SoftBlob } from "./soft-blob";
 import { Tail } from "./tail";
 
-const MASS = 1; // Mass affects trajectory
-const GRAVITY = 0.5; // Gravity strength
-const BOUNCE_DAMPING = 0.7; // Energy loss on bounce (0-1)
-const MAX_BOUNCES = 3; // Maximum number of bounces
-const PREDICTIVE_STEPS = 150; // Number of simulation steps
-const PREDICTIVE_STEP_SIZE = 0.5; // Time step for simulation
-const LAUNCH_POWER = 0.05; // Launch power multiplier (reduced from 0.1)
-const MAX_LAUNCH_POWER = 0.15; // Maximum allowed launch power
-const JUMP_HEIGHT_MULT = 1.2; // Multiplier for vertical velocity (higher = higher jumps)
+const MASS = 1;
+const GRAVITY = 0.5;
+const BOUNCE_DAMPING = 0.7;
+const MAX_BOUNCES = 3;
+const PREDICTIVE_STEPS = 150;
+const PREDICTIVE_STEP_SIZE = 0.5;
+const LAUNCH_POWER = 0.05;
+const MAX_LAUNCH_POWER = 0.15;
+const JUMP_HEIGHT_MULT = 1.2;
 export const MAX_STAMINA = 100;
-export const MAX_INFRACTION_LEVEL = 10; // Maximum inflation level
+export const MAX_INFRACTION_LEVEL = 10;
 
 export class Cat implements ITickable, IRenderable {
   readonly staminaEmptySignal = signal<boolean>(false);
   readonly staminaChangeSignal = signal<number>(100);
+  readonly landingSignal = signal<Point2D | null>(null);
+  readonly flightEndedSignal = signal<boolean>(false);
 
   position: Vector2D;
   debugDraw: boolean = false;
 
-  // Shadow properties
-  catHeight = 50; // Height of cat above ground for shadow calculation
-  z = 0; // Height above ground (3D position)
+  catHeight = 50;
+  z = 0;
 
-  // Physics properties
   private velocity: Vector2D;
-  private velocityZ = 0; // Vertical velocity
-  private bounceCount = 0; // Current bounce count
-  private isFlying = false; // Whether cat is in flight
+  private velocityZ = 0;
+  private bounceCount = 0;
+  private isFlying = false;
 
-  // Slingshot properties
   isDragging = false;
   private dragStartPos: Vector2D;
 
-  maxDragDistance = 200; // Maximum drag distance in pixels
+  maxDragDistance = 200;
 
-  // Double tap for purge
   private lastClickTime = 0;
 
-  // Inflation deflation animation
   private _isDeflating = false;
   private deflationStartTime = 0;
   private deflationStartValue = 0;
   private deflationTargetValue = 0;
 
-  // Vulnerability window after purge
   private purgeProtectionTime = 0;
 
-  // Head lowering during drag
-  private headOffsetY = 0; // Current head vertical offset during drag
-  private maxHeadOffset = 0; // Maximum head offset (calculated based on shadow position)
-  private headOscillationX = 0; // Horizontal oscillation offset when head is lowered
-  private oscillationTime = 0; // Time counter for oscillation
+  private headOffsetY = 0;
+  private maxHeadOffset = 0;
+  private headOscillationX = 0;
+  private oscillationTime = 0;
+  private pulseTime = 0;
 
-  // Stamina system
   currentStamina = 100;
-
   private shouldTriggerGameOverAfterLanding = false;
 
-  // Inflation system
-  inflationLevel = 0; // Current inflation level (0 = normal size)
-  private baseBodyArea: number = 0; // Original body area for reference
+  inflationLevel = 0;
+  private baseBodyArea: number = 0;
+  showOnboardingRing = false;
+  silent = false;
 
   readonly shadow: CatShadow;
   readonly body: SoftBlob;
@@ -106,7 +101,27 @@ export class Cat implements ITickable, IRenderable {
     return this.position.y + this.catHeight + this.z;
   }
 
+  get inFlight(): boolean {
+    return this.isFlying;
+  }
+
   render(context: CanvasRenderingContext2D): void {
+    // Subtle pulsing grab/purge cue ring around floor shadow when idle on first turn or full belly
+    if (!this.isFlying && !this.isDragging && (this.showOnboardingRing || this.isFullyInflated)) {
+      const wave = (this.pulseTime * 0.0014) % 1;
+      const ringRadius = 46 + wave * 28;
+      const ringAlpha = (1 - wave) * (this.isFullyInflated ? 0.65 : 0.42);
+      wrapContext(context, () => {
+        context.translate(this.position.x, this.position.y + this.catHeight);
+        context.scale(1, 0.52);
+        context.strokeStyle = this.isFullyInflated ? rgba(Color.RedRGB, ringAlpha) : rgba(Color.BlackRGB, ringAlpha);
+        context.lineWidth = 3;
+        context.beginPath();
+        context.arc(0, 0, ringRadius, 0, TWO_PI);
+        context.stroke();
+      });
+    }
+
     this.shadow.render(context);
     this.body.render(context);
     this.tail.render(context);
@@ -117,15 +132,18 @@ export class Cat implements ITickable, IRenderable {
       this.position.y - this.z + this.headOffsetY,
       this.radius,
       this.debugDraw,
+      this.isFullyInflated,
+      this.isDragging,
     );
 
     if (this.isDragging) {
       const predictedPoints = this.calculatePredictiveTrajectory(this.curPointerPos);
       if (predictedPoints.length > 2) {
-        // Draw predicted trajectory line
-        context.strokeStyle = rgba(Color.SkyBlue, 0.6);
+        // Warm terracotta dotted trajectory arc
+        context.strokeStyle = rgba(Color.SkyBlue, 0.78);
         context.lineWidth = 3;
-        context.setLineDash([8, 8]);
+        context.lineCap = "round";
+        context.setLineDash([7, 7]);
         context.beginPath();
 
         for (let i = 0; i < predictedPoints.length; i++) {
@@ -141,14 +159,27 @@ export class Cat implements ITickable, IRenderable {
         context.stroke();
         context.setLineDash([]);
 
+        // Crisp landing bullseye reticle on ground
         for (const point of predictedPoints) {
           if (point.type === "ground") {
-            context.fillStyle = rgba(Color.SkyBlue, 0.6);
             wrapContext(context, () => {
               context.translate(point.x, point.y);
-              context.scale(1, 0.5); // Flatten vertically by 2
+              context.scale(1, 0.52);
+
+              context.strokeStyle = rgba(Color.SkyBlue, 0.85);
+              context.lineWidth = 2.5;
               context.beginPath();
-              context.arc(0, 0, 6, 0, TWO_PI);
+              context.arc(0, 0, 18, 0, TWO_PI);
+              context.stroke();
+
+              context.fillStyle = rgba(Color.SkyBlue, 0.25);
+              context.beginPath();
+              context.arc(0, 0, 18, 0, TWO_PI);
+              context.fill();
+
+              context.fillStyle = Color.Terracotta;
+              context.beginPath();
+              context.arc(0, 0, 5, 0, TWO_PI);
               context.fill();
             });
             break;
@@ -160,80 +191,78 @@ export class Cat implements ITickable, IRenderable {
 
   startDrag(x: number, y: number): void {
     if (!this.isFlying) {
-      playSound(Sound.Stretching);
+      if (!this.silent) playSound(Sound.Stretching);
       this.isDragging = true;
       this.dragStartPos.set(x, y);
-      this.headOffsetY = 0; // Reset head position when starting drag
-      this.headOscillationX = 0; // Reset horizontal oscillation
-      this.oscillationTime = 0; // Reset oscillation timer
+      this.headOffsetY = 0;
+      this.headOscillationX = 0;
+      this.oscillationTime = 0;
     }
   }
 
   updateDrag(x: number, y: number): void {
     if (this.isDragging && !this.isFlying) {
-      // Calculate drag distance for head lowering
       const dragVector = vecSub(new Vector2D(x, y), this.dragStartPos);
       const dragDistance = dragVector.mag();
 
-      // Calculate maximum head offset (distance from head bottom to shadow top)
       const shadowY = this.position.y + this.catHeight + this.z;
       const headBottomY = this.position.y + this.radius - this.z;
       this.maxHeadOffset = max(0, shadowY - headBottomY);
 
-      // Calculate head offset based on drag distance (normalized to maxDragDistance)
       const dragRatio = min(dragDistance / this.maxDragDistance, 1);
       this.headOffsetY = dragRatio * this.maxHeadOffset;
     }
   }
 
-  launch(x: number, y: number): void {
+  launch(x: number, y: number): boolean {
     if (this.isDragging && !this.isFlying && this.currentStamina > 0) {
       this.isDragging = false;
-      this.headOffsetY = 0; // Reset head position
-      this.headOscillationX = 0; // Reset horizontal oscillation
-      this.oscillationTime = 0; // Reset oscillation timer
+      this.headOffsetY = 0;
+      this.headOscillationX = 0;
+      this.oscillationTime = 0;
 
-      // Calculate launch vector (opposite direction of drag)
       const rawDragVector = vecSub(this.dragStartPos, new Vector2D(x, y));
       const dragMagnitude = rawDragVector.mag();
 
-      // Calculate stamina cost based on jump distance and inflation penalty
-      const baseStaminaCost = dragMagnitude * 0.025; // How much stamina is consumed per jump distance (max jump ~5%)
-      const inflationStaminaMultiplier = 1 + this.inflationLevel * 0.1; // Additional stamina cost per inflation level (10% per level)
+      // Ignore tiny accidental clicks (e.g., first tap of a double-tap purge!)
+      if (dragMagnitude < 12) {
+        return false;
+      }
+
+      const baseStaminaCost = dragMagnitude * 0.025;
+      const inflationStaminaMultiplier = 1 + this.inflationLevel * 0.1;
       const staminaCost = min(baseStaminaCost * inflationStaminaMultiplier, this.currentStamina);
       const newStamina = max(0, this.currentStamina - staminaCost);
 
-      // Update stamina and signal the change
       this.currentStamina = newStamina;
       this.staminaChangeSignal.set(newStamina);
 
-      // Check if game should end after landing
       if (this.currentStamina <= 0) {
         this.shouldTriggerGameOverAfterLanding = true;
       }
 
-      // Apply magnitude limit and power constraints in one step
       const effectiveMagnitude = min(dragMagnitude, this.maxDragDistance);
       const effectivePower = min(LAUNCH_POWER, MAX_LAUNCH_POWER);
       const powerScale = (effectivePower / MASS) * (effectiveMagnitude / max(dragMagnitude, 1));
-
-      // Apply inflation penalty to jump distance
       const inflationJumpMultiplier = this.getInflationJumpMultiplier();
 
-      // Set velocity directly without creating intermediate vectors
       this.velocity = vecMult(rawDragVector, powerScale * inflationJumpMultiplier);
       this.velocityZ = effectiveMagnitude * effectivePower * JUMP_HEIGHT_MULT * inflationJumpMultiplier;
 
       this.isFlying = true;
       this.bounceCount = 0;
+      return true;
     }
+    this.isDragging = false;
+    return false;
   }
 
   tick(dt: number): void {
-    // Update deflation animation
+    this.pulseTime += dt;
+
     if (this._isDeflating) {
       this.deflationStartTime += dt;
-      const progress = min(this.deflationStartTime / 800, 1); // Deflation animation duration in ms
+      const progress = min(this.deflationStartTime / 800, 1);
       const easedProgress = easeInOut(progress);
 
       this.inflationLevel =
@@ -245,7 +274,6 @@ export class Cat implements ITickable, IRenderable {
       }
     }
 
-    // Update purge protection timer
     if (this.purgeProtectionTime > 0) {
       this.purgeProtectionTime -= dt;
       if (this.purgeProtectionTime < 0) {
@@ -253,35 +281,21 @@ export class Cat implements ITickable, IRenderable {
       }
     }
 
-    // Update head oscillation during drag
     if (this.isDragging && !this.isFlying) {
-      // Update oscillation time
       this.oscillationTime += dt;
-
-      // Calculate oscillation intensity based on how lowered the head is
       const oscillationIntensity = this.headOffsetY / max(this.maxHeadOffset, 1);
-
-      // Calculate horizontal oscillation using sine wave
-      this.headOscillationX =
-        sin(this.oscillationTime * 3 * 0.001 * TWO_PI) * // Oscillation frequency (cycles per second)
-        2 * // Maximum horizontal oscillation distance
-        oscillationIntensity;
+      this.headOscillationX = sin(this.oscillationTime * 3 * 0.001 * TWO_PI) * 2 * oscillationIntensity;
     }
 
     if (this.isFlying) {
-      // Apply physics
       this.position.add(this.velocity);
       this.z += this.velocityZ;
-
-      // Apply gravity to Z velocity
       this.velocityZ -= GRAVITY;
 
-      // Apply smooth boundary damping instead of hard bounces
       const dampingZone = 100;
       const dampingStrength = 0.95;
-      const dampingRange = 0.05; // 1 - dampingStrength
+      const dampingRange = 0.05;
 
-      // Apply horizontal and vertical damping
       [this.position.x, this.velocity.x] = this.applyEdgeDamping(
         this.position.x,
         this.velocity.x,
@@ -301,23 +315,21 @@ export class Cat implements ITickable, IRenderable {
         dampingRange,
       );
 
-      // Check ground collision
       if (this.z <= 0) {
         this.z = 0;
 
         if (this.bounceCount < MAX_BOUNCES && abs(this.velocityZ) > 0.5) {
-          playSound(Sound.Landing);
-          // Bounce
+          if (!this.silent) playSound(Sound.Landing);
+          this.landingSignal.set({ x: this.position.x, y: this.getFloorLevel() });
           this.velocityZ = -this.velocityZ * BOUNCE_DAMPING;
-          this.velocity.mult(BOUNCE_DAMPING); // Reduce horizontal velocity on bounce
+          this.velocity.mult(BOUNCE_DAMPING);
           this.bounceCount++;
         } else {
-          // Stop flying
           this.isFlying = false;
           this.velocity.mult(0);
           this.velocityZ = 0;
+          this.flightEndedSignal.set(true);
 
-          // Check if game should end after landing
           if (this.shouldTriggerGameOverAfterLanding) {
             this.shouldTriggerGameOverAfterLanding = false;
             this.staminaEmptySignal.set(true);
@@ -328,12 +340,9 @@ export class Cat implements ITickable, IRenderable {
 
     const groundLevel = min(this.position.y + this.catHeight, this.screenHeight);
 
-    // Update soft body area based on cat's inflation level
     if (this.baseBodyArea > 0) {
-      // Calculate current inflation multiplier based on inflation level
-      const inflationMultiplier = 1 + (this.inflationLevel / MAX_INFRACTION_LEVEL) * (1.5 - 1); // How much the body area increases per inflation level
-      const targetArea = this.baseBodyArea * inflationMultiplier;
-      this.body.area = targetArea;
+      const inflationMultiplier = 1 + (this.inflationLevel / MAX_INFRACTION_LEVEL) * 0.5;
+      this.body.area = this.baseBodyArea * inflationMultiplier;
     }
 
     this.body.tick(
@@ -345,19 +354,14 @@ export class Cat implements ITickable, IRenderable {
       groundLevel,
     );
 
-    // Constrain cat head to stay inside soft body
-    // Quick distance check using squared distance to avoid sqrt
     const bodyCenter = this.body.getCenterOfMass();
     const deltaX = this.position.x - bodyCenter.x;
     const deltaY = this.position.y - bodyCenter.y;
     const maxDistance = this.radius * 2;
 
-    // Use squared distance comparison to avoid expensive sqrt
     if (deltaX * deltaX + deltaY * deltaY > maxDistance * maxDistance) {
       const catMovementX = this.velocity.x;
       const catMovementY = this.velocity.y;
-
-      // Move all soft body points by cat movement in single loop
       for (const point of this.body.points) {
         point.pos.x += catMovementX;
         point.pos.y += catMovementY;
@@ -394,23 +398,22 @@ export class Cat implements ITickable, IRenderable {
   }
 
   isPressed(v: Vector2D): boolean {
-    return vecDist(this.position, v) <= this.radius * 2;
+    const hitRadius = this.radius * 2.5 + this.inflationLevel * 1.4;
+    return vecDist(this.position, v) <= hitRadius || this.body.isPointInside(v.x, v.y);
   }
 
   private calculatePredictiveTrajectory(
     launchPos: Point2D,
   ): Array<{ x: number; y: number; z: number; type: "normal" | "bounce" | "ground" }> {
-    // Calculate initial velocity based on launch parameters
     const rawDragVector = vecSub(this.dragStartPos, new Vector2D(launchPos.x, launchPos.y));
     const dragMagnitude = rawDragVector.mag();
+    if (dragMagnitude < 12) return [];
+
     const effectiveMagnitude = min(dragMagnitude, this.maxDragDistance);
     const effectivePower = min(LAUNCH_POWER, MAX_LAUNCH_POWER);
     const powerScale = (effectivePower / MASS) * (effectiveMagnitude / max(dragMagnitude, 1));
-
-    // Apply inflation penalty to predicted trajectory
     const inflationJumpMultiplier = this.getInflationJumpMultiplier();
 
-    // Initial conditions
     let simX = this.position.x;
     let simY = this.position.y;
     let simZ = this.z;
@@ -421,16 +424,14 @@ export class Cat implements ITickable, IRenderable {
     const points: Array<{ x: number; y: number; z: number; type: "normal" | "bounce" | "ground" }> = [];
     const dampingZone = 100;
     const dampingStrength = 0.95;
-    const dampingRange = 0.05; // 1 - dampingStrength
+    const dampingRange = 0.05;
 
     for (let step = 0; step < PREDICTIVE_STEPS; step++) {
-      // Apply physics simulation
       simX += simVelX * PREDICTIVE_STEP_SIZE;
       simY += simVelY * PREDICTIVE_STEP_SIZE;
       simZ += simVelZ * PREDICTIVE_STEP_SIZE;
       simVelZ -= GRAVITY * PREDICTIVE_STEP_SIZE;
 
-      // Simulate boundary damping using existing method
       [simX, simVelX] = this.applyEdgeDamping(
         simX,
         simVelX,
@@ -450,7 +451,6 @@ export class Cat implements ITickable, IRenderable {
         dampingRange,
       );
 
-      // Ground collision simulation - stop at first ground contact
       if (simZ <= 0) {
         simZ = 0;
         points.push({ x: simX, y: simY - simZ + this.catHeight, z: simZ, type: "ground" });
@@ -464,12 +464,12 @@ export class Cat implements ITickable, IRenderable {
   }
 
   restoreStaminaAndInflateFromEatingMouse(): void {
-    const newStamina = min(MAX_STAMINA, this.currentStamina + 10); // How much stamina is restored when eating a mouse
+    const newStamina = min(MAX_STAMINA, this.currentStamina + 10);
     this.currentStamina = newStamina;
     this.staminaChangeSignal.set(newStamina);
 
     if (this.inflationLevel < MAX_INFRACTION_LEVEL) {
-      this.inflationLevel = min(MAX_INFRACTION_LEVEL, this.inflationLevel + 2); // How much inflation per mouse eaten
+      this.inflationLevel = min(MAX_INFRACTION_LEVEL, this.inflationLevel + 2);
     }
   }
 
@@ -485,8 +485,8 @@ export class Cat implements ITickable, IRenderable {
   captureDoubleClick(): boolean {
     const currentTime = Date.now();
     const timeSinceLastClick = currentTime - this.lastClickTime;
-    if (timeSinceLastClick < 300) {
-      // Double tap delay in milliseconds
+    if (timeSinceLastClick < 360) {
+      this.lastClickTime = 0;
       return true;
     }
     this.lastClickTime = currentTime;
@@ -503,19 +503,15 @@ export class Cat implements ITickable, IRenderable {
     this.deflationStartValue = this.inflationLevel;
     this.deflationTargetValue = 0;
 
-    // Activate purge protection window
-    this.purgeProtectionTime = 500; // 0.5 seconds in milliseconds
+    this.purgeProtectionTime = 550;
 
-    // Launch cat in random direction with minimal force (purge effect)
-    // Generate random direction
     const randomAngle = random() * TWO_PI;
-    const purgeForce = 0.05; // Minimal force, much less than normal launch
-    const purgeDistance = 80; // Small distance for the purge effect
+    const purgeForce = 0.05;
+    const purgeDistance = 80;
 
-    // Set velocity without stamina cost
     this.velocity.x = cos(randomAngle) * purgeForce * purgeDistance;
     this.velocity.y = sin(randomAngle) * purgeForce * purgeDistance;
-    this.velocityZ = purgeDistance * purgeForce * JUMP_HEIGHT_MULT * 0.5; // Lower jump
+    this.velocityZ = purgeDistance * purgeForce * JUMP_HEIGHT_MULT * 0.5;
 
     this.isFlying = true;
     this.bounceCount = 0;
@@ -550,19 +546,19 @@ export class Cat implements ITickable, IRenderable {
     this.currentStamina = newStamina;
     this.staminaChangeSignal.set(newStamina);
 
-    // Check if game should end after stamina loss
     if (this.currentStamina <= 0) {
       this.shouldTriggerGameOverAfterLanding = true;
     }
   }
 
   private getInflationJumpMultiplier(): number {
-    // Calculate jump distance multiplier based on inflation (1.0 = normal, lower = shorter jumps)
-    return max(0.2, 1 - this.inflationLevel * 0.05); // Jump distance reduction per inflation level (5% per level)
+    return max(0.2, 1 - this.inflationLevel * 0.05);
   }
 
   destroy(): void {
     this.staminaEmptySignal.clear();
     this.staminaChangeSignal.clear();
+    this.landingSignal.clear();
+    this.flightEndedSignal.clear();
   }
 }

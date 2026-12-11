@@ -1,132 +1,38 @@
 import { IRenderable, ITickable } from "../../core/display";
 import { Point2D } from "../../core/geom";
-import { easeInOut } from "../../core/tween";
 import { vecDist } from "../../core/vector2d";
 import { Vehicle } from "../../core/vehicle";
-import { Color, rgba, wrapContext } from "../../registry";
-import { abs, atan2, min, PI, round, sin, tan } from "../../system";
-import { Cat, MAX_INFRACTION_LEVEL, MAX_STAMINA } from "./cat";
-import { IGameController } from "./game-scene";
+import { Color, viewport, wrapContext } from "../../registry";
+import { abs, atan2, tan } from "../../system";
+import { Cat, MAX_STAMINA } from "./cat";
+import { Clover } from "./clover";
 
 export class HUD implements ITickable, IRenderable {
-  // Stamina animation properties
-  private displayStamina = 100;
-  private staminaAnimationTime = 0;
-  private staminaStartValue = 100;
-  private staminaTargetValue = 100;
-  private isAnimatingStamina = false;
-
   constructor(
     private cat: Cat,
     private enemies: Vehicle[],
-    private gameController: IGameController,
+    private getClover: () => Clover | null,
     private cameraPos: Point2D,
-    private blinkTime: number = 0,
-  ) {
-    // Initialize display stamina to match cat's current stamina
-    this.displayStamina = this.cat.currentStamina;
+  ) {}
 
-    // TODO: unsubscribe from stamina changes from the cat on hud destruction
-    // Subscribe to stamina changes from the cat
-    this.cat.staminaChangeSignal.subscribe((targetValue) => {
-      this.staminaStartValue = this.displayStamina;
-      this.staminaTargetValue = targetValue;
-      this.staminaAnimationTime = 0;
-      this.isAnimatingStamina = true;
-    });
-  }
-
-  tick(dt: number): void {
-    this.blinkTime += dt;
-
-    // Update stamina animation
-    if (this.isAnimatingStamina) {
-      this.staminaAnimationTime += dt;
-      const progress = min(this.staminaAnimationTime / 800, 1); // Stamina animation duration in ms
-      const easedProgress = easeInOut(progress);
-
-      this.displayStamina = this.staminaStartValue + (this.staminaTargetValue - this.staminaStartValue) * easedProgress;
-
-      if (progress >= 1) {
-        this.isAnimatingStamina = false;
-        this.displayStamina = this.staminaTargetValue;
-      }
-    }
+  tick(_dt: number): void {
+    // Off-screen indicators are derived live from camera & world positions
   }
 
   render(context: CanvasRenderingContext2D): void {
-    // Draw mice counter and next wave number
-    context.fillStyle = Color.DarkGray;
-    context.font = "bold 24px Arial";
-    context.textAlign = "center";
-    const miceText = `Mice ${this.enemies.length}`;
-    context.fillText(miceText, c.width / 2 - 80, 35);
-
-    const waveText = `Wave ${this.gameController.currentWave}`;
-    context.fillText(waveText, c.width / 2 + 80, 35);
-
-    // Draw blinking warning message if cat is at max inflation
-    if (this.cat.inflationLevel >= MAX_INFRACTION_LEVEL) {
-      // Calculate blinking opacity (blink every 600ms)
-      const blinkCycle = sin(this.blinkTime * 0.005 * PI); // 5 cycles per second
-      const opacity = (blinkCycle + 1) / 2; // Convert from [-1,1] to [0,1]
-
-      context.fillStyle = rgba(Color.DarkRed, opacity);
-      context.font = "16px Arial";
-      context.fillText("Can't eat more. Need to purge: double-tap on the cat.", c.width / 2, 65);
-    }
-
-    context.textAlign = "left"; // Reset text alignment
-
-    // Draw stamina bar
-    const barWidth = c.width - 40; // 20px margin on each side
-    const barHeight = 30;
-    const barX = 20;
-    const barY = c.height - barHeight - 20; // 20px from bottom
-
-    // Calculate stamina percentage using display stamina for smooth animation
-    const staminaPercentage = this.displayStamina / MAX_STAMINA;
-
-    // Draw background (empty bar)
-    context.fillStyle = Color.DarkGray;
-    context.fillRect(barX, barY, barWidth, barHeight);
-
-    // Draw filled portion with smooth color interpolation
-    if (staminaPercentage > 0) {
-      const fillWidth = barWidth * staminaPercentage;
-
-      // Interpolate color from green to red based on stamina percentage
-      const red = round(255 * (1 - staminaPercentage));
-      const green = round(255 * staminaPercentage);
-      const blue = 0;
-
-      const fillColor = `rgb(${red}, ${green}, ${blue})`;
-
-      context.fillStyle = fillColor;
-      context.fillRect(barX, barY, fillWidth, barHeight);
-    }
-
-    // Draw label (aligned to left edge of bar)
-    context.fillStyle = Color.Black;
-    context.font = "bold 16px Arial";
-    context.textAlign = "left";
-    context.fillText("Stamina", barX, barY - 5);
-
-    // Draw off-screen vehicle indicators
-    this.drawOffScreenIndicators(context);
+    this.drawOffScreenMiceIndicators(context);
+    this.drawOffScreenCloverIndicator(context);
   }
 
-  // Check if a world position is visible in the current camera viewport
   private isPositionVisible(worldPos: Point2D): boolean {
     return (
       worldPos.x >= this.cameraPos.x &&
-      worldPos.x <= this.cameraPos.x + c.width &&
+      worldPos.x <= this.cameraPos.x + viewport.w &&
       worldPos.y >= this.cameraPos.y &&
-      worldPos.y <= this.cameraPos.y + c.height
+      worldPos.y <= this.cameraPos.y + viewport.h
     );
   }
 
-  // TODO: check how reliable is isVisible field is
   private isAnyVehicleVisible(): boolean {
     for (const vehicle of this.enemies) {
       if (this.isPositionVisible(vehicle.position)) {
@@ -136,89 +42,117 @@ export class HUD implements ITickable, IRenderable {
     return false;
   }
 
-  private drawOffScreenIndicators(context: CanvasRenderingContext2D): void {
+  private drawOffScreenMiceIndicators(context: CanvasRenderingContext2D): void {
     if (this.isAnyVehicleVisible()) return;
 
-    // Get all off-screen vehicles with their distances to cat
     const offScreenVehicles = this.enemies
       .filter((vehicle) => !this.isPositionVisible(vehicle.position))
       .map((vehicle) => ({
         vehicle,
         distance: vecDist(vehicle.position, this.cat.position),
       }))
-      .sort((a, b) => a.distance - b.distance) // Sort by distance (nearest first)
-      .slice(0, 5); // Show only the 5 nearest off-screen mice
+      .sort((a, b) => a.distance - b.distance)
+      .slice(0, 5);
 
-    // Draw indicators for nearest off-screen vehicles
+    const screenCenterX = viewport.w / 2;
+    const screenCenterY = viewport.h / 2;
+
     for (const { vehicle } of offScreenVehicles) {
-      const edgePos = this.getScreenEdgePosition(vehicle.position.x, vehicle.position.y);
-
-      // Calculate direction angle for triangle orientation
-      const screenCenterX = c.width / 2;
-      const screenCenterY = c.height / 2;
+      const edgePos = this.getScreenEdgePosition(vehicle.position.x, vehicle.position.y, 26);
       const relativeX = vehicle.position.x - (this.cameraPos.x + screenCenterX);
       const relativeY = vehicle.position.y - (this.cameraPos.y + screenCenterY);
       const angle = atan2(relativeY, relativeX);
+      const s = 9;
 
-      // Draw simple red filled triangle
-      const triangleSize = 8;
-
-      context.fillStyle = Color.Red;
       wrapContext(context, () => {
         context.translate(edgePos.x, edgePos.y);
         context.rotate(angle);
 
+        context.fillStyle = Color.Terracotta;
+        context.strokeStyle = Color.White;
+        context.lineWidth = 2;
+        context.lineJoin = "round";
+
         context.beginPath();
-        context.moveTo(triangleSize, 0);
-        context.lineTo(-triangleSize, -triangleSize);
-        context.lineTo(-triangleSize, triangleSize);
+        context.moveTo(s + 2, 0);
+        context.lineTo(-s, -s * 0.78);
+        context.lineTo(-s * 0.55, 0);
+        context.lineTo(-s, s * 0.78);
+        context.closePath();
         context.fill();
+        context.stroke();
       });
     }
   }
 
-  // Calculate screen edge position for off-screen indicator
-  private getScreenEdgePosition(worldX: number, worldY: number): { x: number; y: number } {
-    const screenCenterX = c.width / 2;
-    const screenCenterY = c.height / 2;
+  private drawOffScreenCloverIndicator(context: CanvasRenderingContext2D): void {
+    const clover = this.getClover();
+    if (!clover || !clover.isActive || clover.collectedThisWave) return;
+    if (this.cat.currentStamina > MAX_STAMINA * 0.7) return;
+    if (this.isPositionVisible(clover.position)) return;
 
-    // Convert world position to relative screen position
+    const screenCenterX = viewport.w / 2;
+    const screenCenterY = viewport.h / 2;
+    const edgePos = this.getScreenEdgePosition(clover.position.x, clover.position.y, 28);
+    const relativeX = clover.position.x - (this.cameraPos.x + screenCenterX);
+    const relativeY = clover.position.y - (this.cameraPos.y + screenCenterY);
+    const angle = atan2(relativeY, relativeX);
+    const s = 9;
+
+    wrapContext(context, () => {
+      context.translate(edgePos.x, edgePos.y);
+      context.rotate(angle);
+
+      context.fillStyle = Color.CloverLeaf;
+      context.strokeStyle = Color.White;
+      context.lineWidth = 2;
+      context.lineJoin = "round";
+
+      context.beginPath();
+      context.moveTo(s + 2, 0);
+      context.lineTo(-s * 0.85, -s * 0.72);
+      context.lineTo(-s * 0.4, 0);
+      context.lineTo(-s * 0.85, s * 0.72);
+      context.closePath();
+      context.fill();
+      context.stroke();
+    });
+  }
+
+  private getScreenEdgePosition(worldX: number, worldY: number, margin: number): { x: number; y: number } {
+    const screenCenterX = viewport.w / 2;
+    const screenCenterY = viewport.h / 2;
+    const topSafe = 68;
+    const bottomSafe = 78;
+
     const relativeX = worldX - (this.cameraPos.x + screenCenterX);
     const relativeY = worldY - (this.cameraPos.y + screenCenterY);
-
-    // Calculate angle from screen center to target
     const angle = atan2(relativeY, relativeX);
 
-    // Calculate intersection with screen edges
-    const margin = 20; // Distance from screen edge
-    let edgeX: number, edgeY: number;
+    const halfWidth = viewport.w / 2 - margin;
+    const halfHeightTop = screenCenterY - topSafe;
+    const halfHeightBottom = screenCenterY - bottomSafe;
+    const halfHeight = relativeY < 0 ? halfHeightTop : halfHeightBottom;
 
-    // Determine which edge to use based on angle
+    let edgeX: number;
+    let edgeY: number;
+
     const absAngle = abs(angle);
-    const halfWidth = c.width / 2 - margin;
-    const halfHeight = c.height / 2 - margin;
-
     if (absAngle <= atan2(halfHeight, halfWidth)) {
-      // Right or left edge
       if (relativeX > 0) {
-        // Right edge
-        edgeX = c.width - margin;
+        edgeX = viewport.w - margin;
         edgeY = screenCenterY + halfWidth * tan(angle);
       } else {
-        // Left edge
         edgeX = margin;
         edgeY = screenCenterY - halfWidth * tan(angle);
       }
     } else {
-      // Top or bottom edge
       if (relativeY > 0) {
-        // Bottom edge
         edgeX = screenCenterX + halfHeight / tan(angle);
-        edgeY = c.height - margin;
+        edgeY = viewport.h - bottomSafe;
       } else {
-        // Top edge
         edgeX = screenCenterX - halfHeight / tan(angle);
-        edgeY = margin;
+        edgeY = topSafe;
       }
     }
 

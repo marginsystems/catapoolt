@@ -1,4 +1,4 @@
-import { Color, createRadialGradientWithStops, rgba, ShadowGradients, wrapContext } from "../registry";
+import { Color, createRadialGradientWithStops, rgba, ShadowGradients, viewport, wrapContext } from "../registry";
 import { IGameFieldSizeProvider } from "../screens/game/game-field";
 import { VehicleOptions as VehicleControls } from "../screens/game/game-scene";
 import { abs, atan2, cos, hypot, isDev, random, sin, TWO_PI } from "../system";
@@ -22,12 +22,11 @@ export interface VehicleOptions {
   strokeWidth?: number;
 }
 
-// Check if a circular object is visible in the current camera viewport with margin
-const isInBounds = (worldPos: Point2D, cameraPos: Point2D, radius: number, margin: number = 50): boolean =>
+const isInBounds = (worldPos: Point2D, cameraPos: Point2D, radius: number, margin: number = 60): boolean =>
   worldPos.x + radius >= cameraPos.x - margin &&
-  worldPos.x - radius <= cameraPos.x + c.width + margin &&
+  worldPos.x - radius <= cameraPos.x + viewport.w + margin &&
   worldPos.y + radius >= cameraPos.y - margin &&
-  worldPos.y - radius <= cameraPos.y + c.height + margin;
+  worldPos.y - radius <= cameraPos.y + viewport.h + margin;
 
 export class Vehicle implements ITickable, IRenderable {
   public position: Vector2D;
@@ -48,9 +47,8 @@ export class Vehicle implements ITickable, IRenderable {
   public strokeColor: string;
   public strokeWidth: number;
 
-  // Tail properties
-  public tailLength: number = 2; // Distance between tail nodes
-  public tailNodes: number = 15; // Number of tail segments
+  public tailLength: number = 2.2;
+  public tailNodes: number = 14;
   public tailHistory: Array<{ x: number; y: number }> = [];
 
   isVisible: boolean = true;
@@ -70,234 +68,162 @@ export class Vehicle implements ITickable, IRenderable {
     this.velocity = vecRandom();
     this.acceleration = new Vector2D(0, 0);
 
-    // Vehicle parameters
     this.maxSpeed = options.maxSpeed ?? 2;
     this.maxForce = options.maxForce ?? 0.05;
-    this.size = options.size ?? 6;
+    this.size = options.size ?? 7;
 
-    // Wandering parameters
-    this.wanderTheta = 0;
+    this.wanderTheta = random() * TWO_PI;
     this.wanderRadius = options.wanderRadius ?? 25;
     this.wanderDistance = options.wanderDistance ?? 80;
     this.wanderChange = options.wanderChange ?? 0.3;
 
-    // Separation parameters
     this.separationRadius = options.separationRadius ?? 25;
     this.separationWeight = options.separationWeight ?? 1.5;
 
-    // Flee parameters
     this.fleeRadius = options.fleeRadius ?? 100;
     this.fleeWeight = options.fleeWeight ?? 2.0;
 
-    // Visual parameters
-    this.color = Color.Gray;
-    this.strokeColor = options.strokeColor ?? Color.Black;
-    this.strokeWidth = options.strokeWidth ?? 1;
+    this.color = options.color ?? Color.Gray;
+    this.strokeColor = options.strokeColor ?? Color.MouseOutline;
+    this.strokeWidth = options.strokeWidth ?? 1.5;
 
-    // Initialize tail history
     for (let i = 0; i < this.tailNodes; i++) {
       this.tailHistory[i] = { x: this.position.x, y: this.position.y };
     }
   }
 
-  tick(dt: number): void {
-    // Apply wandering behavior
-    // Randomly change wander angle
+  tick(_dt: number): void {
     this.wanderTheta += (random() - 0.5) * 2 * this.wanderChange;
 
-    // Calculate the center of the wander circle
     const circlePos = this.velocity.copy();
     circlePos.normalize();
     circlePos.mult(this.wanderDistance);
     circlePos.add(this.position);
 
-    // Calculate the heading of velocity
     const h = this.velocity.heading();
-
-    // Calculate the offset on the wander circle
     const circleOffset = new Vector2D(
       this.wanderRadius * cos(this.wanderTheta + h),
       this.wanderRadius * sin(this.wanderTheta + h),
     );
 
-    // Calculate target point
     const target = vecAdd(circlePos, circleOffset);
-
-    // Seek target (inline seek behavior)
-    // A vector pointing from the location to the target
     const desired = vecSub(target, this.position);
-
-    // Scale to maximum speed
     desired.setMag(this.maxSpeed);
 
-    // Steering = Desired minus velocity
     const steer = vecSub(desired, this.velocity);
-    steer.limit(this.maxForce); // Limit to maximum steering force
-
+    steer.limit(this.maxForce);
     this.applyForce(steer);
 
-    // Apply separation behavior
     const separationSteer = new Vector2D(0, 0);
     let separationCount = 0;
 
-    // For every vehicle in the system, check if it's too close
     for (const other of this.vehicles) {
       const distance = vecDist(this.position, other.position);
-
-      // If the distance is greater than 0 and less than separation radius (0 when you are yourself)
       if (distance > 0 && distance < this.separationRadius) {
-        // Calculate vector pointing away from neighbor
         const diff = vecSub(this.position, other.position);
         diff.normalize();
-        diff.div(distance); // Weight by distance (closer = stronger repulsion)
+        diff.div(distance);
         separationSteer.add(diff);
-        separationCount++; // Keep track of how many
+        separationCount++;
       }
     }
 
-    // Average -- divide by how many
     if (separationCount > 0) {
       separationSteer.div(separationCount);
-
-      // Implement Reynolds: Steering = Desired - Velocity
       separationSteer.normalize();
       separationSteer.mult(this.maxSpeed);
       separationSteer.sub(this.velocity);
-      separationSteer.limit(this.maxForce * this.separationWeight); // Apply separation weight
+      separationSteer.limit(this.maxForce * this.separationWeight);
     }
-
     this.applyForce(separationSteer);
 
-    // Apply boundary avoidance
     const boundarySteer = new Vector2D(0, 0);
-    const avoidanceForce = this.maxSpeed * 2; // Strength of avoidance
+    const avoidanceForce = this.maxSpeed * 2;
     const avoidanceDistance = this.controls.boundaryAvoidance;
     const fieldWidth = this.gameField.width;
     const fieldHeight = this.gameField.height;
 
-    // Left boundary
     if (this.position.x < avoidanceDistance) {
-      const force = (avoidanceDistance - this.position.x) / avoidanceDistance;
-      boundarySteer.x += avoidanceForce * force;
+      boundarySteer.x += avoidanceForce * ((avoidanceDistance - this.position.x) / avoidanceDistance);
     }
-
-    // Right boundary
     if (this.position.x > fieldWidth - avoidanceDistance) {
-      const force = (this.position.x - (fieldWidth - avoidanceDistance)) / avoidanceDistance;
-      boundarySteer.x -= avoidanceForce * force;
+      boundarySteer.x -= avoidanceForce * ((this.position.x - (fieldWidth - avoidanceDistance)) / avoidanceDistance);
     }
-
-    // Top boundary
     if (this.position.y < avoidanceDistance) {
-      const force = (avoidanceDistance - this.position.y) / avoidanceDistance;
-      boundarySteer.y += avoidanceForce * force;
+      boundarySteer.y += avoidanceForce * ((avoidanceDistance - this.position.y) / avoidanceDistance);
     }
-
-    // Bottom boundary
     if (this.position.y > fieldHeight - avoidanceDistance) {
-      const force = (this.position.y - (fieldHeight - avoidanceDistance)) / avoidanceDistance;
-      boundarySteer.y -= avoidanceForce * force;
+      boundarySteer.y -= avoidanceForce * ((this.position.y - (fieldHeight - avoidanceDistance)) / avoidanceDistance);
     }
 
-    // Normalize and limit the steering force
     if (boundarySteer.mag() > 0) {
       boundarySteer.normalize();
       boundarySteer.mult(this.maxSpeed);
       boundarySteer.sub(this.velocity);
       boundarySteer.limit(this.maxForce);
     }
-
     this.applyForce(boundarySteer);
 
-    // Apply flee behavior
     const distance = vecDist(this.position, this.catPos);
-
-    // Only flee if within flee radius
     if (distance <= this.fleeRadius) {
-      // Calculate flee force (opposite of seek)
-      const desired = vecSub(this.position, this.catPos); // Point away from target
-      desired.setMag(this.maxSpeed);
+      const fleeDesired = vecSub(this.position, this.catPos);
+      fleeDesired.setMag(this.maxSpeed);
 
-      const fleeSteer = vecSub(desired, this.velocity);
+      const fleeSteer = vecSub(fleeDesired, this.velocity);
       fleeSteer.limit(this.maxForce);
 
-      // Scale force based on distance (closer = stronger flee)
       const fleeStrength = (this.fleeRadius - distance) / this.fleeRadius;
-      fleeSteer.mult(fleeStrength);
-
-      fleeSteer.mult(this.fleeWeight);
+      fleeSteer.mult(fleeStrength * this.fleeWeight);
       this.applyForce(fleeSteer);
     }
 
-    // Update velocity
     this.velocity.add(this.acceleration);
-    // Limit speed
     this.velocity.limit(this.maxSpeed);
     this.position.add(this.velocity);
-    // Reset acceleration to 0 each cycle
     this.acceleration.mult(0);
 
-    // Update tail following the rope algorithm
-    // Determine movement direction
     const isMovingLeft = this.velocity.x < 0;
-
-    // Calculate tail attachment point (opposite side from nose)
-    // Triangle dimensions (same as in render method)
-    const baseWidth = this.size * 4;
+    const baseWidth = this.size * 3.8;
     const leftBase = -baseWidth / 2;
     const rightBase = baseWidth / 2;
-
-    // Attach tail to opposite side from nose
-    // If nose is on left side (moving left), tail attaches to right side
-    // If nose is on right side (moving right), tail attaches to left side
     const tailAttachX = this.position.x + (isMovingLeft ? rightBase - 2 : leftBase + 2);
-    const tailAttachY = this.position.y + this.size * 0.6; // Slightly below center
+    const tailAttachY = this.position.y + this.size * 0.55;
 
-    // Set head position (tail attachment point)
     this.tailHistory[0] = { x: tailAttachX, y: tailAttachY };
-
-    // Update each tail segment to follow the previous one
     for (let i = 1; i < this.tailNodes; i++) {
       const prevNode = this.tailHistory[i - 1];
       const currentNode = this.tailHistory[i];
-
-      // Calculate angle from current node to previous node
       const nodeAngle = atan2(currentNode.y - prevNode.y, currentNode.x - prevNode.x);
-
-      // Position current node at fixed distance from previous node
       this.tailHistory[i] = {
         x: prevNode.x + this.tailLength * cos(nodeAngle),
         y: prevNode.y + this.tailLength * sin(nodeAngle),
       };
     }
 
-    // Use game field borders for vehicle boundary constraints
     const gameFieldWidth = this.gameField.width;
     const gameFieldHeight = this.gameField.height;
-    // Keep vehicles within bounds (no wrapping)
-    if (this.position.x < this.size) {
-      this.position.x = this.size;
-      this.velocity.x = abs(this.velocity.x); // Bounce away from left edge
+    if (this.position.x < this.size + 6) {
+      this.position.x = this.size + 6;
+      this.velocity.x = abs(this.velocity.x);
     }
-    if (this.position.x > gameFieldWidth - this.size) {
-      this.position.x = gameFieldWidth - this.size;
-      this.velocity.x = -abs(this.velocity.x); // Bounce away from right edge
+    if (this.position.x > gameFieldWidth - this.size - 6) {
+      this.position.x = gameFieldWidth - this.size - 6;
+      this.velocity.x = -abs(this.velocity.x);
     }
-    if (this.position.y < this.size) {
-      this.position.y = this.size;
-      this.velocity.y = abs(this.velocity.y); // Bounce away from top edge
+    if (this.position.y < this.size + 6) {
+      this.position.y = this.size + 6;
+      this.velocity.y = abs(this.velocity.y);
     }
-    if (this.position.y > gameFieldHeight - this.size) {
-      this.position.y = gameFieldHeight - this.size;
-      this.velocity.y = -abs(this.velocity.y); // Bounce away from bottom edge
+    if (this.position.y > gameFieldHeight - this.size - 6) {
+      this.position.y = gameFieldHeight - this.size - 6;
+      this.velocity.y = -abs(this.velocity.y);
     }
 
-    this.isVisible = isInBounds(this.position, this.cameraPos, this.size * 2);
+    this.isVisible = isInBounds(this.position, this.cameraPos, this.size * 2.5);
     this.drawDebug = this.controls.showDebug;
   }
 
   private applyForce(force: Vector2D): void {
-    // We could add mass here if we want A = F / M
     this.acceleration.add(force);
   }
 
@@ -306,21 +232,27 @@ export class Vehicle implements ITickable, IRenderable {
 
     const { tailHistory, position, velocity, size, strokeWidth, strokeColor, color } = this;
 
-    // Calculate shadow position (slightly below the mouse)
+    // Tail behind body
+    if (tailHistory.length >= 2) {
+      context.strokeStyle = "#b88a84";
+      context.lineWidth = 1.8;
+      context.lineCap = context.lineJoin = "round";
+      context.beginPath();
+      context.moveTo(tailHistory[0].x, tailHistory[0].y);
+      for (let i = 1; i < tailHistory.length; i++) {
+        context.lineTo(tailHistory[i].x, tailHistory[i].y);
+      }
+      context.stroke();
+    }
+
+    // Soft ground shadow
     const shadowX = position.x;
-    const shadowY = position.y + size * 0.8; // Shadow offset below mouse
-
-    // Calculate shadow radius based on mouse size
+    const shadowY = position.y + size * 0.8;
     const shadowRadius = size * 2;
-
-    // Draw ellipse (flattened vertically by 2)
     wrapContext(context, () => {
       context.translate(shadowX, shadowY);
-      context.scale(1, 0.4); // Flatten vertically more than cat shadow
-
-      // Create radial gradient using predefined vehicle shadow configuration
+      context.scale(1, 0.4);
       const gradient = createRadialGradientWithStops(context, 0, 0, 0, 0, 0, shadowRadius, ShadowGradients.vehicle());
-
       context.fillStyle = gradient;
       context.beginPath();
       context.arc(0, 0, shadowRadius, 0, TWO_PI);
@@ -329,86 +261,73 @@ export class Vehicle implements ITickable, IRenderable {
 
     const isMovingLeft = velocity.x < 0;
 
-    // Draw a triangle with horizontal base and rounded corner slightly right of center
-    context.fillStyle = color;
-    context.strokeStyle = strokeColor;
-    context.lineWidth = strokeWidth;
-
     wrapContext(context, () => {
       context.translate(position.x, position.y);
 
-      // Triangle dimensions
-      const baseWidth = size * 4;
-      const height = size * 1.5;
+      const baseWidth = size * 3.8;
+      const height = size * 1.65;
       const roundedCornerRadius = size;
 
-      // Calculate triangle points
       const leftBase = -baseWidth / 2;
       const rightBase = baseWidth / 2;
-      const topPoint = baseWidth * 0.15 * (isMovingLeft ? 1 : -1); // Slightly right of center (15% to the right)
+      const topPoint = baseWidth * 0.14 * (isMovingLeft ? 1 : -1);
       const baseY = height / 2;
       const topY = -height / 2;
 
+      context.fillStyle = color;
+      context.strokeStyle = strokeColor;
+      context.lineWidth = strokeWidth;
+      context.lineJoin = "round";
+
       context.beginPath();
-
-      // Start from left base corner
       context.moveTo(leftBase, baseY);
-
-      // Draw horizontal base line to right
       context.lineTo(rightBase, baseY);
 
-      // Draw line from right base to top point, but stop before the rounded corner
       const rightToTopDx = topPoint - rightBase;
       const rightToTopDy = topY - baseY;
       const rightToTopLength = hypot(rightToTopDx, rightToTopDy);
-      const rightToTopUnitX = rightToTopDx / rightToTopLength;
-      const rightToTopUnitY = rightToTopDy / rightToTopLength;
-
-      // Stop at rounded corner distance from top point
-      const rightCornerStartX = topPoint - rightToTopUnitX * roundedCornerRadius;
-      const rightCornerStartY = topY - rightToTopUnitY * roundedCornerRadius;
-
+      const rightCornerStartX = topPoint - (rightToTopDx / rightToTopLength) * roundedCornerRadius;
+      const rightCornerStartY = topY - (rightToTopDy / rightToTopLength) * roundedCornerRadius;
       context.lineTo(rightCornerStartX, rightCornerStartY);
 
-      // Draw rounded corner at top point
       const leftToTopDx = topPoint - leftBase;
       const leftToTopDy = topY - baseY;
       const leftToTopLength = hypot(leftToTopDx, leftToTopDy);
-      const leftToTopUnitX = leftToTopDx / leftToTopLength;
-      const leftToTopUnitY = leftToTopDy / leftToTopLength;
+      const leftCornerStartX = topPoint - (leftToTopDx / leftToTopLength) * roundedCornerRadius;
+      const leftCornerStartY = topY - (leftToTopDy / leftToTopLength) * roundedCornerRadius;
 
-      const leftCornerStartX = topPoint - leftToTopUnitX * roundedCornerRadius;
-      const leftCornerStartY = topY - leftToTopUnitY * roundedCornerRadius;
-
-      // Calculate control points for quadratic curve
       context.quadraticCurveTo(topPoint, topY, leftCornerStartX, leftCornerStartY);
-
-      // Draw line from rounded corner back to left base
-      context.lineTo(leftBase, baseY);
-
+      context.closePath();
       context.fill();
-      // context.stroke();
+      context.stroke();
 
-      // Draw nose (gray dot at the top point)
-      context.fillStyle = Color.MediumGray;
+      // Cute round mouse ear
+      const earX = isMovingLeft ? leftBase + baseWidth * 0.34 : rightBase - baseWidth * 0.34;
+      const earY = topY + 2;
+      context.fillStyle = color;
       context.beginPath();
-      context.arc(isMovingLeft ? leftBase + 2 : rightBase - 2, baseY - 2, this.size * 0.2, 0, TWO_PI);
+      context.arc(earX, earY, size * 0.44, 0, TWO_PI);
+      context.fill();
+      context.stroke();
+
+      context.fillStyle = Color.MousePink;
+      context.beginPath();
+      context.arc(earX, earY, size * 0.22, 0, TWO_PI);
+      context.fill();
+
+      // Tiny dark eye
+      const eyeX = isMovingLeft ? leftBase + baseWidth * 0.2 : rightBase - baseWidth * 0.2;
+      context.fillStyle = Color.Black;
+      context.beginPath();
+      context.arc(eyeX, baseY - height * 0.34, 1.35, 0, TWO_PI);
+      context.fill();
+
+      // Tiny pink nose
+      context.fillStyle = Color.MousePink;
+      context.beginPath();
+      context.arc(isMovingLeft ? leftBase + 1 : rightBase - 1, baseY - 2, size * 0.24, 0, TWO_PI);
       context.fill();
     });
-
-    // draw tail
-    if (tailHistory.length < 2) return;
-
-    context.strokeStyle = Color.DarkerGray;
-    context.lineWidth = 1.5;
-    context.lineCap = context.lineJoin = "round";
-
-    context.beginPath();
-    context.moveTo(tailHistory[0].x, tailHistory[0].y);
-    for (let i = 1; i < tailHistory.length; i++) {
-      context.lineTo(tailHistory[i].x, tailHistory[i].y);
-    }
-    context.stroke();
 
     if (isDev && this.drawDebug) {
       drawWanderDebug(context, this);
@@ -418,50 +337,29 @@ export class Vehicle implements ITickable, IRenderable {
 }
 
 function drawWanderDebug(context: CanvasRenderingContext2D, vehicle: Vehicle): void {
-  // Calculate the center of the wander circle
   const circlePos = vehicle.velocity.copy();
   circlePos.normalize();
   circlePos.mult(vehicle.wanderDistance);
   circlePos.add(vehicle.position);
 
-  // Calculate the heading of velocity
   const h = vehicle.velocity.heading();
-
-  // Calculate the offset on the wander circle
   const circleOffset = new Vector2D(
     vehicle.wanderRadius * cos(vehicle.wanderTheta + h),
     vehicle.wanderRadius * sin(vehicle.wanderTheta + h),
   );
-
-  // Calculate target point
   const target = vecAdd(circlePos, circleOffset);
 
-  // Draw debug visualization
   context.strokeStyle = Color.Red;
   context.lineWidth = 1;
   context.fillStyle = rgba(Color.RedRGB, 0.1);
 
-  // Draw wander circle
   context.beginPath();
   context.arc(circlePos.x, circlePos.y, vehicle.wanderRadius, 0, TWO_PI);
   context.stroke();
 
-  // Draw target point
   context.beginPath();
   context.arc(target.x, target.y, 2, 0, TWO_PI);
   context.fill();
-
-  // Draw line from vehicle to circle center
-  context.beginPath();
-  context.moveTo(vehicle.position.x, vehicle.position.y);
-  context.lineTo(circlePos.x, circlePos.y);
-  context.stroke();
-
-  // Draw line from circle center to target
-  context.beginPath();
-  context.moveTo(circlePos.x, circlePos.y);
-  context.lineTo(target.x, target.y);
-  context.stroke();
 }
 
 function drawFleeDebug(
@@ -470,28 +368,20 @@ function drawFleeDebug(
   mousePosition: Vector2D = vehicle.catPos,
 ): void {
   const distance = vecDist(vehicle.position, mousePosition);
-
-  // Draw flee radius circle
   context.strokeStyle = Color.LightBlue;
   context.lineWidth = 1;
-  context.setLineDash([5, 5]); // Dashed line
-
+  context.setLineDash([5, 5]);
   context.beginPath();
   context.arc(vehicle.position.x, vehicle.position.y, vehicle.fleeRadius, 0, TWO_PI);
   context.stroke();
-
-  // If mouse is within flee radius, draw connection line
   if (distance < vehicle.fleeRadius) {
     context.strokeStyle = Color.Orange;
     context.lineWidth = 2;
-    context.setLineDash([]); // Solid line
-
+    context.setLineDash([]);
     context.beginPath();
     context.moveTo(vehicle.position.x, vehicle.position.y);
     context.lineTo(mousePosition.x, mousePosition.y);
     context.stroke();
   }
-
-  // Reset line dash
   context.setLineDash([]);
 }

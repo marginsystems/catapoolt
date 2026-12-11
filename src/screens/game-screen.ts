@@ -1,198 +1,96 @@
 import { BaseScreen } from "../base-screen";
 import { playMusic } from "../core/audio/sound";
-import { Button } from "../core/button";
 import { Event } from "../core/event";
-import { MuteButton } from "../core/mute-button";
-import { Popup } from "../core/popup";
-import { Text } from "../core/text";
 import { IGame } from "../game";
-import { HIGH_SCORE_KEY } from "../registry";
-import { isDev } from "../system";
-import { GameScene, setupGUI } from "./game/game-scene";
-import { HighScoresScreen } from "./high-scores-screen";
+import { saveBestRun, viewport } from "../registry";
+import { GameOverlay } from "../ui/overlay";
+import { GameScene } from "./game/game-scene";
 import { StartScreen } from "./start-screen";
-export class GameScreen extends BaseScreen {
-  private title: Text;
-  private menuButton: Button;
-  private pausePopup: Popup;
-  private gameOverPopup: Popup;
-  private nextWavePopup: Popup;
 
+export class GameScreen extends BaseScreen {
   private gameScene: GameScene;
-  private originalGameSceneTick: (dt: number) => void;
+  private overlay: GameOverlay;
+  private isPaused = false;
 
   constructor(game: IGame) {
     super(game);
 
-    this.title = new Text("Game Screen", 64, "Arial", "bold");
+    this.gameScene = new GameScene(viewport.w, viewport.h);
 
-    this.pausePopup = new Popup({
-      title: "Pause",
-      width: 400,
-      height: 280,
-      buttons: [
-        {
-          text: "Continue",
-          onPointerUp: () => {
-            this.pausePopup.hidePopup();
-          },
-        },
-        {
-          text: "Menu",
-          onPointerUp: () => {
-            this.pausePopup.hidePopup();
-            game.changeScreen(StartScreen);
-          },
-        },
-      ],
-    });
-
-    this.gameOverPopup = new Popup({
-      title: "Game Over",
-      width: 400,
-      height: 300,
-      onClose() {
-        game.changeScreen(StartScreen);
+    this.overlay = new GameOverlay({
+      onPauseToggle: () => {
+        if (this.overlay.hasOpenModal) {
+          this.resume();
+        } else {
+          this.pause();
+        }
       },
-      buttons: [
-        {
-          text: "Scores",
-          onPointerUp: () => {
-            game.changeScreen(HighScoresScreen);
-          },
-        },
-        {
-          text: "Restart",
-          onPointerUp: () => {
-            game.changeScreen(GameScreen);
-          },
-        },
-      ],
-    });
-
-    const currentWaveCallback = () => {
-      this.gameScene.spawnNewWaveMice();
-    };
-
-    // Initialize with placeholder - will be updated when wave advances
-    this.nextWavePopup = new Popup({
-      title: "Next Wave",
-      width: 400,
-      height: 200,
-      onClose: () => {
-        currentWaveCallback();
+      onResume: () => this.resume(),
+      onRestart: () => game.changeScreen(GameScreen),
+      onMainMenu: () => game.changeScreen(StartScreen),
+      onContinueWave: () => {
+        this.overlay.hideModal();
+        this.isPaused = false;
+        this.gameScene.spawnNewWaveMice();
       },
-      buttons: [
-        {
-          text: "Continue",
-          onPointerUp: () => {
-            this.nextWavePopup.hidePopup();
-            currentWaveCallback();
-          },
-        },
-      ],
-    });
-    this.nextWavePopup.setBodyText("Mice became stronger");
-
-    this.menuButton = new Button({
-      width: 60,
-      x: 16,
-      text: "☰",
-      fontSize: 32,
-      clickHandler: () => {
-        this.pausePopup.showPopup();
+      onPurgeKey: () => {
+        if (!this.isPaused && !this.overlay.hasOpenModal) {
+          this.gameScene.triggerPurge();
+        }
       },
     });
 
-    const muteButton = new MuteButton({
-      x: 16,
-      width: 60,
-      fontSize: 24,
+    this.gameScene.gameOverSignal.subscribe((payload) => {
+      if (!payload) return;
+      this.isPaused = true;
+      const { best, isNewRecord } = saveBestRun(payload.score, payload.miceEaten, payload.wave);
+      this.overlay.showGameOver(payload, best, isNewRecord);
     });
 
-    this.gameScene = new GameScene(c.width, c.height);
-
-    this.gameScene.gameOverSignal.subscribe((miceEaten: number) => {
-      const currentHighScore = localStorage.getItem(HIGH_SCORE_KEY);
-      const currentHighScoreNum = currentHighScore ? parseInt(currentHighScore, 10) : 0;
-
-      if (miceEaten > currentHighScoreNum) {
-        localStorage.setItem(HIGH_SCORE_KEY, miceEaten.toString());
-      }
-
-      this.gameOverPopup.updateTitle("Game Over");
-      this.gameOverPopup.setBodyText(`Your score: ${miceEaten} mice eaten`);
-      this.gameOverPopup.showPopup();
-    });
-    this.gameScene.nextWaveSignal.subscribe((waveNumber: number) => {
-      this.nextWavePopup.updateTitle(`Next Wave ${waveNumber}`);
-      this.nextWavePopup.showPopup();
+    this.gameScene.nextWaveSignal.subscribe((payload) => {
+      if (!payload) return;
+      this.isPaused = true;
+      saveBestRun(payload.score, payload.miceEaten, payload.wave);
+      this.overlay.showNextWave(payload);
     });
 
-    // Store the original tick method and override it for pause functionality
-    this.originalGameSceneTick = this.gameScene.tick.bind(this.gameScene);
-    this.gameScene.tick = (dt: number) => {
-      if (!this.pausePopup.isVisible && !this.gameOverPopup.isVisible && !this.nextWavePopup.isVisible) {
-        this.originalGameSceneTick(dt);
-      }
-    };
+    this.add(this.gameScene);
 
-    this.add(
-      this.title,
-      this.gameScene,
-      muteButton,
-      this.menuButton,
-      this.pausePopup,
-      this.gameOverPopup,
-      this.nextWavePopup,
-    );
+    playMusic();
+  }
 
-    if (isDev) {
-      import("dat.gui").then((dat) => {
-        const gui = new dat.GUI();
-        const sceneFolder = gui.addFolder("GameScene");
-        setupGUI(sceneFolder, this.gameScene);
-        sceneFolder.open();
-      });
-    } else {
-      playMusic();
+  private pause(): void {
+    if (this.overlay.hasOpenModal) return;
+    this.isPaused = true;
+    this.overlay.showPause();
+  }
+
+  private resume(): void {
+    this.isPaused = false;
+    this.overlay.hideModal();
+  }
+
+  override tick(dt: number): void {
+    const clampedDt = Math.min(dt, 50);
+    if (!this.isPaused && !this.overlay.hasOpenModal) {
+      super.tick(clampedDt);
     }
+    this.overlay.update(this.gameScene.getHudSnapshot(), clampedDt);
   }
 
   override emitEvent(event: Event): void {
-    if (this.gameOverPopup.isVisible) {
-      this.gameOverPopup.emitEvent(event);
-      if (event.isAcknowledged) {
-        return;
-      }
-    }
-    if (this.pausePopup.isVisible) {
-      this.pausePopup.emitEvent(event);
-      if (event.isAcknowledged) {
-        return;
-      }
-    }
-    if (this.nextWavePopup.isVisible) {
-      this.nextWavePopup.emitEvent(event);
-      if (event.isAcknowledged) {
-        return;
-      }
+    if (this.isPaused || this.overlay.hasOpenModal) {
+      return;
     }
     super.emitEvent(event);
   }
 
   override doResize(): void {
-    this.title.setPos(c.width / 2, c.height / 2);
-
-    this.gameScene.setSize(c.width, c.height);
-
-    this.menuButton.setPos(c.width - this.menuButton.width - 16, 16);
-    this.pausePopup.onResize();
-    this.gameOverPopup.onResize();
-    this.nextWavePopup.onResize();
+    this.gameScene.setSize(viewport.w, viewport.h);
   }
 
   override destroy(): void {
     this.gameScene.destroy();
+    this.overlay.destroy();
   }
 }

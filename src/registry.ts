@@ -3,93 +3,149 @@ import { floor } from "./system";
 export const GAME_WIDTH = 800;
 export const GAME_HEIGHT = 600;
 
+export const viewport = {
+  w: 800,
+  h: 600,
+  dpr: 1,
+};
+
 export const isVerticalLayout = (): boolean => window.innerHeight > window.innerWidth;
 
 export const HIGH_SCORE_KEY = "catapoolt_highScore";
+const BEST_RUN_KEY = "catapoolt_bestRun_v2";
 
-/**
- * Calculate adaptive font size based on screen width and text length
- * @param originalSize - The desired font size for normal screens
- * @param textLength - Length of the text to be displayed
- * @param maxWidthRatio - Maximum ratio of screen width the text should occupy (default 0.9)
- * @returns Scaled font size
- */
+export interface BestRun {
+  score: number;
+  mice: number;
+  wave: number;
+}
+
+export const loadBestRun = (): BestRun => {
+  let best: BestRun = { score: 0, mice: 0, wave: 0 };
+  try {
+    const raw = localStorage.getItem(BEST_RUN_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<BestRun>;
+      best = {
+        score: Number(parsed.score) || 0,
+        mice: Number(parsed.mice) || 0,
+        wave: Number(parsed.wave) || 0,
+      };
+    }
+    const legacyMice = parseInt(localStorage.getItem(HIGH_SCORE_KEY) || "0", 10) || 0;
+    if (legacyMice > best.mice) {
+      best.mice = legacyMice;
+      if (best.score < legacyMice * 100) {
+        best.score = legacyMice * 100;
+      }
+      if (best.wave === 0) best.wave = 1;
+    }
+  } catch {
+    // Ignore storage access failures in strict sandboxes
+  }
+  return best;
+};
+
+export const saveBestRun = (score: number, mice: number, wave: number): { best: BestRun; isNewRecord: boolean } => {
+  const prev = loadBestRun();
+  const isNewRecord = score > prev.score && score > 0;
+  const best: BestRun = {
+    score: Math.max(prev.score, score),
+    mice: Math.max(prev.mice, mice),
+    wave: Math.max(prev.wave, wave),
+  };
+  try {
+    localStorage.setItem(BEST_RUN_KEY, JSON.stringify(best));
+    localStorage.setItem(HIGH_SCORE_KEY, String(best.mice));
+  } catch {
+    // Ignore storage access failures
+  }
+  return { best, isNewRecord };
+};
+
+let lastReportedScore = -1;
+let lastReportedCheckpoint = "";
+
+export const resetOwaScoreSession = (): void => {
+  lastReportedScore = -1;
+  lastReportedCheckpoint = "";
+};
+
+export const reportOwaScore = (score: number, checkpoint?: string): void => {
+  const cleanScore = Math.max(0, Math.round(score));
+  const cp = checkpoint ?? "";
+  if (cleanScore === lastReportedScore && cp === lastReportedCheckpoint) return;
+  if (cleanScore === 0 && cp !== "game-over") return;
+  lastReportedScore = cleanScore;
+  lastReportedCheckpoint = cp;
+  try {
+    window.OWA?.score?.(cleanScore, cp ? { unit: "pts", checkpoint: cp } : { unit: "pts" });
+  } catch {
+    // Never break gameplay if host bridge throws
+  }
+};
+
 export const getAdaptiveFontSize = (originalSize: number, textLength: number, maxWidthRatio: number): number => {
-  const maxAllowedWidth = c.width * maxWidthRatio;
+  const maxAllowedWidth = viewport.w * maxWidthRatio;
   const estimatedWidth = textLength * originalSize * 0.6;
-
-  // Approximate character width is about 0.6 * fontSize
   return estimatedWidth > maxAllowedWidth ? floor(maxAllowedWidth / textLength / 0.6) : originalSize;
 };
 
 export const enum Color {
-  Black = "#000",
-  White = "#FFF",
-  DarkGray = "#333",
-  LightGray = "#e0e0e0",
-  VeryLightGray = "#f0f0f0",
-  Brown = "#654321",
-  MediumGray = "#999",
-  DarkerGray = "#666",
-  // Additional colors found in the codebase
-  ForestGreen = "#228B22",
+  Black = "#1d1917",
+  White = "#faf6ee",
+  Lawn = "#f4efe4",
+  OuterMeadow = "#d5ddc4",
+  LawnTuft = "#bcc7a4",
+  CourtyardTrim = "#b86342",
+  Terracotta = "#c95134",
+  DarkGray = "#3e352d",
+  LightGray = "#d5ddc4",
+  VeryLightGray = "#f4efe4",
+  Brown = "#6b4423",
+  BrownDark = "#472c15",
+  MediumGray = "#9c9184",
+  DarkerGray = "#665c52",
+  ForestGreen = "#339c5d",
+  CloverLeaf = "#2d8653",
+  CloverHighlight = "#59b87e",
   Blue = "#4444ff",
-  Red = "#ff0000",
+  Red = "#c95134",
   LightBlue = "#0066ff",
-  Orange = "#ff6600",
-  LightCoral = "#ff6b6b",
-  Tomato = "#ff4757",
-  Gray = "#7f7f7f",
-  LightSilver = "#d0d0d0",
-  WhiteSmoke = "#f5f5f5",
-  Silver = "#ccc",
-  DarkGray2 = "#aaa",
-  BrightGreen = "#00FF00",
+  Orange = "#d07d24",
+  LightCoral = "#df6e52",
+  Tomato = "#c95134",
+  Gray = "#72685f",
+  MouseOutline = "#3e352d",
+  MousePink = "#d9938c",
+  LightSilver = "#e6decb",
+  WhiteSmoke = "#faf6ee",
+  Silver = "#c8bea9",
+  DarkGray2 = "#887c70",
+  BrightGreen = "#2d8653",
   DarkSlateGray = "#2a2c35",
-  BrightGreen2 = "#00ff00",
+  BrightGreen2 = "#2d8653",
   // For RGB values
-  SkyBlue = "0, 150, 255",
-  DarkRed = "204, 0, 0",
-  BlackRGB = "0, 0, 0",
-  RedRGB = "255, 0, 0",
+  SkyBlue = "201, 81, 52",
+  DarkRed = "193, 57, 43",
+  BlackRGB = "31, 26, 23",
+  RedRGB = "201, 81, 52",
 }
 
-/**
- * Helper function to create rgba color strings
- */
 export const rgba = (color: string, alpha: number): string => `rgba(${color}, ${alpha})`;
 
-/**
- * Helper function to create rgba color strings with dynamic RGB values
- */
 export const rgbaValues = (red: number, green: number, blue: number, alpha: number): string =>
   `rgba(${red}, ${green}, ${blue}, ${alpha})`;
 
-/**
- * Color stop configuration for gradients as array: [offset, red, green, blue, alpha?]
- * - offset: number (0-1)
- * - red: number (0-255)
- * - green: number (0-255)
- * - blue: number (0-255)
- * - alpha: number (0-1, optional, defaults to 1)
- */
 export type ColorStop = [number, number, number, number, number?];
 
-/**
- * Helper function to create and configure gradients with multiple color stops
- * Reduces the number of addColorStop calls by batching them in a single loop
- */
 export const createGradientWithStops = (gradient: CanvasGradient, colorStops: ColorStop[]): CanvasGradient => {
-  // Single loop to add all color stops, reducing redundant function calls
   for (const [offset, r, g, b, a = 1] of colorStops) {
     gradient.addColorStop(offset, `rgba(${r}, ${g}, ${b}, ${a})`);
   }
   return gradient;
 };
 
-/**
- * Create a linear gradient with color stops
- */
 export const createLinearGradientWithStops = (
   context: CanvasRenderingContext2D,
   x1: number,
@@ -99,9 +155,6 @@ export const createLinearGradientWithStops = (
   colorStops: ColorStop[],
 ): CanvasGradient => createGradientWithStops(context.createLinearGradient(x1, y1, x2, y2), colorStops);
 
-/**
- * Create a radial gradient with color stops
- */
 export const createRadialGradientWithStops = (
   context: CanvasRenderingContext2D,
   x1: number,
@@ -113,37 +166,25 @@ export const createRadialGradientWithStops = (
   colorStops: ColorStop[],
 ): CanvasGradient => createGradientWithStops(context.createRadialGradient(x1, y1, r1, x2, y2, r2), colorStops);
 
-/**
- * Wrapper function for canvas save/restore operations
- * Automatically calls save() before callback and restore() after
- */
 export const wrapContext = (context: CanvasRenderingContext2D, callback: () => void): void => {
   context.save();
   callback();
   context.restore();
 };
 
-/**
- * Predefined shadow gradient configurations for reuse
- */
 export const ShadowGradients = {
-  // Standard shadow for poop - 2 stops
   poop: (alpha: number): ColorStop[] => [
-    [0, 0, 0, 0, alpha], // Black with custom alpha at center
-    [1, 0, 0, 0, 0], // Transparent black at edge
+    [0, 31, 26, 23, alpha],
+    [1, 31, 26, 23, 0],
   ],
-
-  // Cat shadow - 3 stops with solid center
   cat: (): ColorStop[] => [
-    [0, 0, 0, 0, 1], // Solid black center
-    [0.6, 0, 0, 0, 0.9], // Almost solid black
-    [1, 0, 0, 0, 0], // Transparent edge
+    [0, 31, 26, 23, 0.34],
+    [0.65, 31, 26, 23, 0.24],
+    [1, 31, 26, 23, 0],
   ],
-
-  // Vehicle/mouse shadow - 3 stops with lighter center
   vehicle: (): ColorStop[] => [
-    [0, 0, 0, 0, 0.15], // Much lighter center for mice
-    [0.7, 0, 0, 0, 0.1], // Very light transparency
-    [1, 0, 0, 0, 0], // Transparent edge
+    [0, 31, 26, 23, 0.2],
+    [0.7, 31, 26, 23, 0.1],
+    [1, 31, 26, 23, 0],
   ],
 };

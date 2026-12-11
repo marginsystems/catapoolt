@@ -3,7 +3,7 @@ import { Event, GamePointerEvent, PointerEventType } from "./core/event";
 import { Point2D } from "./core/geom";
 import { easeInOut } from "./core/tween";
 import { IGame } from "./game";
-import { Color, GAME_HEIGHT, GAME_WIDTH, wrapContext } from "./registry";
+import { Color, viewport, wrapContext } from "./registry";
 import { floor, max, min } from "./system";
 
 export interface ScreenConstructor {
@@ -27,14 +27,14 @@ export interface IScreenManager {
 }
 
 export class BaseScreen implements IScreen {
-  readonly FADE_IN_TIME_MS = 500;
+  readonly FADE_IN_TIME_MS = 240;
 
   private alpha = 0;
   protected currentTime = 0;
 
   private children: IDisplayObject[] = [];
 
-  protected bgColor = Color.White;
+  protected bgColor = Color.OuterMeadow;
 
   constructor(protected game: IGame) {}
 
@@ -43,25 +43,24 @@ export class BaseScreen implements IScreen {
   }
 
   tick(dt: number): void {
+    const clampedDt = min(dt, 50);
     for (const child of this.children) {
-      child.tick(dt);
+      child.tick(clampedDt);
     }
-    this.currentTime += dt;
+    this.currentTime += clampedDt;
     this.alpha = this.currentTime < this.FADE_IN_TIME_MS ? easeInOut(this.currentTime / this.FADE_IN_TIME_MS) : 1;
-    this.doUpdate(dt);
+    this.doUpdate(clampedDt);
   }
-  protected doUpdate(dt: number): void {}
+  protected doUpdate(_dt: number): void {}
 
   render(context: CanvasRenderingContext2D): void {
+    context.setTransform(viewport.dpr, 0, 0, viewport.dpr, 0, 0);
     context.fillStyle = this.bgColor;
-    context.fillRect(0, 0, c.width, c.height);
+    context.fillRect(0, 0, viewport.w, viewport.h);
 
     for (const child of this.children) {
       wrapContext(context, () => {
         context.translate(child.pos.x, child.pos.y);
-        // context.rotate(child.rotation);
-        // context.globalAlpha = child.alpha * this.alpha;
-        // context.scale(child.scale.x, child.scale.y);
         child.render(context);
       });
     }
@@ -69,7 +68,7 @@ export class BaseScreen implements IScreen {
     if (this.alpha < 1) {
       context.globalAlpha = 1 - this.alpha;
       context.fillStyle = this.bgColor;
-      context.fillRect(0, 0, c.width, c.height);
+      context.fillRect(0, 0, viewport.w, viewport.h);
       context.globalAlpha = 1;
     }
   }
@@ -79,37 +78,19 @@ export class BaseScreen implements IScreen {
   }
 
   onResize(): void {
-    const isPortrait = window.innerWidth < window.innerHeight;
-    const aspectRatio = isPortrait ? GAME_HEIGHT / GAME_WIDTH : GAME_WIDTH / GAME_HEIGHT;
+    const cssW = max(320, floor(window.innerWidth));
+    const cssH = max(240, floor(window.innerHeight));
+    const dpr = min(window.devicePixelRatio || 1, 2);
 
-    const { innerWidth: winW, innerHeight: winH } = window;
-    const widthBased = winW / aspectRatio <= winH;
+    viewport.w = cssW;
+    viewport.h = cssH;
+    viewport.dpr = dpr;
 
-    const optimalW = widthBased ? winW : winH * aspectRatio;
-    const optimalH = widthBased ? winW / aspectRatio : winH;
+    c.width = floor(cssW * dpr);
+    c.height = floor(cssH * dpr);
+    c.style.width = `${cssW}px`;
+    c.style.height = `${cssH}px`;
 
-    const minW = isPortrait ? GAME_HEIGHT : GAME_WIDTH;
-    const minH = isPortrait ? GAME_WIDTH : GAME_HEIGHT;
-    const maxW = minW * 1.5;
-    const maxH = minH * 1.5;
-
-    let w = floor(optimalW);
-    let h = floor(optimalH);
-
-    if (w < minW || h < minH) {
-      const scale = max(minW / w, minH / h);
-      w = floor(w * scale);
-      h = floor(h * scale);
-    }
-
-    if (w > maxW || h > maxH) {
-      const scale = min(maxW / w, maxH / h);
-      w = floor(w * scale);
-      h = floor(h * scale);
-    }
-
-    c.width = w;
-    c.height = h;
     this.doResize();
   }
   protected doResize(): void {}
@@ -136,7 +117,7 @@ export class BaseScreen implements IScreen {
       this.handleEvent(event);
     }
   }
-  protected handleEvent(event: Event): void {}
+  protected handleEvent(_event: Event): void {}
 
   destroy(): void {}
 }
